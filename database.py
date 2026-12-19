@@ -1,6 +1,7 @@
 import sqlite3
 from pathlib import Path
 from contextlib import closing
+import collector
 
 DB_FOLDER = Path(__file__).parent / "data"
 DB_PATH = DB_FOLDER / "hindsight.db"
@@ -67,5 +68,66 @@ def init_db() -> None:
         cursor.execute(createProcesses)
         connection.commit()
 
+def get_or_create_machine(connection, hardware_info) -> int:
+    cursor = connection.cursor()
+
+    cursor.execute(
+        """
+        SELECT machine_id
+        FROM machine
+        WHERE machine_guid = ?
+        """,
+        (hardware_info["machine_guid"],)
+    )
+
+    row = cursor.fetchone()
+    
+    if row:
+        # There exists a machine that matches hardware_info["machine_guid"]
+        # retrieve its machine_id.
+        return row[0]
+    else:
+        # There does not exist a machine that matches our guid
+        # insert new machine
+        cursor.execute(
+            """
+            INSERT INTO machine (
+                machine_guid,
+                hostname,
+                cpu_name,
+                physical_cores,
+                logical_cores,
+                base_frequency_mhz,
+                mem_type,
+                mem_total_gb
+            )
+            VALUES (
+                :machine_guid,
+                :hostname,
+                :cpu_name,
+                :physical_cores,
+                :logical_cores,
+                :base_frequency_mhz,
+                :mem_type,
+                :mem_total_gb
+            )
+            """,
+            hardware_info
+        )
+        
+        connection.commit()
+
+        # return machine_id
+        return cursor.lastrowid
+
+        
 if __name__ == "__main__":
     init_db()
+
+    with closing(openDB()) as connection:
+        machine_id = get_or_create_machine(
+            connection,
+            collector.get_hardware_info()
+        )
+
+        print(f"Machine ID: {machine_id}")
