@@ -16,6 +16,9 @@ Features:
 Dependencies:
     - psutil
     - py-cpuinfo
+    - winreg (standard library, Windows only)
+    - hashlib (standard library)
+    - platform (standard library)
     - subprocess (standard library)
     - datetime (standard library)
 
@@ -26,11 +29,13 @@ Author:
 import psutil
 import winreg
 import hashlib
+import platform
 import cpuinfo
 import subprocess   
 import datetime
 
-
+# How many processes to keep each reading
+TOP_PROCESS_COUNT = 5
 
 # ---------------------------
 #       HARDWARE INFO
@@ -46,11 +51,25 @@ memory_dict = {
 }
 
 def get_machine_guid() -> str:
+    """
+    Builds an anonymous identifier for this computer.
+
+    Reads the Windows MachineGuid from the registry and returns its
+    SHA-256 hash, so the raw GUID is never stored. If the registry
+    cannot be read, the computer's hostname is hashed instead.
+
+    Returns:
+        str: 64-character hexadecimal hash.
+    """
     key_path = r"SOFTWARE\Microsoft\Cryptography"
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
-        machine_guid, _ = winreg.QueryValueEx(key, "MachineGuid")
-    digest = hashlib.sha256(machine_guid.encode()).hexdigest()
-    return digest
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+            machine_guid, _ = winreg.QueryValueEx(key, "MachineGuid")
+    except OSError as error:
+        print(f"machine_guid fetch failed due to {error}")
+        machine_guid = platform.node()
+
+    return hashlib.sha256(machine_guid.encode()).hexdigest()
 
 # Asks shell for memory type
 def get_mem_type() -> str:
@@ -89,53 +108,48 @@ def get_hardware_info() -> dict:
     """
     Collects static hardware information.
 
-    Retrieves CPU model, core counts, nominal CPU frequency,
-    installed memory type, and total physical memory capacity.
+    Retrieves the machine identifier, hostname, CPU model, core
+    counts, nominal CPU frequency, installed memory type, and total
+    physical memory capacity.
+
+    The keys match the column names of the machine table, so the
+    dictionary can be saved to the database directly.
 
     Returns:
-        dict: A dictionary containing hardware information organized
-              into CPU and memory sections.
+        dict: A flat dictionary of hardware information.
 
     Structure:
         {
-            "cpu": {
-                "name": str,
-                "physical_cores": int,
-                "logical_cores": int,
-                "frequency": float | None
-            },
-            "memory": {
-                "type": str,
-                "total": float
-            }
+            "machine_guid": str,
+            "hostname": str,
+            "cpu_name": str,
+            "physical_cores": int,
+            "logical_cores": int,
+            "base_frequency_mhz": float | None,
+            "mem_type": str,
+            "mem_total_gb": float
         }
     """
 
-    # MACHINE
-    machine_guid = get_machine_guid()
-
     # CPU
-    cpu_name = (cpuinfo.get_cpu_info()['brand_raw'])
+    cpu_name = cpuinfo.get_cpu_info()['brand_raw']
     base_frequency_mhz = psutil.cpu_freq(percpu=False)
 
     # MEMORY
     mem_type = get_mem_type()
 
     hardware_info = {
-        "machine_guid": machine_guid,
-        "cpu": {
-            "name": cpu_name,
-            "physical_cores": psutil.cpu_count(logical=False),
-            "logical_cores": psutil.cpu_count(logical=True),
-            "frequency": (
-                            round(base_frequency_mhz.current, 2)
-                            if base_frequency_mhz else None
-                         )
-        },
-        "memory": {
-            "type": mem_type,
-            "total": round(psutil.virtual_memory().total / 1024**3, 2)
-        }
+        "machine_guid": get_machine_guid(),
+        "hostname": platform.node(),
+        "cpu_name": cpu_name,
+        "physical_cores": psutil.cpu_count(logical=False),
+        "logical_cores": psutil.cpu_count(logical=True),
+        "base_frequency_mhz": (
+            round(base_frequency_mhz.current, 2)
+            if base_frequency_mhz else None
+        ),
+        "mem_type": mem_type,
+        "mem_total_gb": round(psutil.virtual_memory().total / 1024**3, 2)
     }
 
     return hardware_info
@@ -148,42 +162,60 @@ def get_time() -> str:
     """
     Generates a UTC timestamp for a system performance reading.
 
-    Returns:
-        str: Timestamp formatted as YYYY-MM-DD HH:MM:SS UTC.
-    """
-    logged_time = datetime.datetime.now(
-        datetime.timezone.utc
-    ).strftime("%Y-%m-%d %H:%M:%S UTC")
+    The format has no suffix so that SQLite's date functions
+    can read it. It is always UTC.
 
-    return logged_time
+    Returns:
+        str: Timestamp formatted as YYYY-MM-DD HH:MM:SS.
+    """
+    return datetime.datetime.now(
+        datetime.timezone.utc
+    ).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def get_processes() -> list:
     """
-    Retrieves running processes and sorts them by memory utilization.
+    Groups running processes by name and sorts them by memory use.
 
-    Uses psutil.process_iter() to enumerate running processes and
-    retrieve their PID, name, and memory utilization.
+    Many programs (Chrome, for example) run as several processes.
+    Their memory is added together so each program appears once.
 
-    Processes are sorted in descending order of memory utilization.
+    Note: memory_percent counts each process's resident memory, which
+    can include pages shared between processes, so combined totals
+    are approximate.
 
     Returns:
-        list: Sorted list of process dictionaries, with the highest
-              memory-consuming processes appearing first.
+        list: Dictionaries with name, memory_percent (combined) and
+              instance_count (number of processes), sorted by
+              memory_percent in descending order.
     """
 
-    proc_list = []
+    totals = {}
 
-    # make an iterable of processes
-    for proc in psutil.process_iter(['pid', 'name', 'memory_percent']):
-        proc_list.append(proc.info) # save as iterable via .info
+    for proc in psutil.process_iter(['name', 'memory_percent']):
+        name = proc.info['name'] or "Unknown"
+        memory = proc.info['memory_percent'] or 0.0
 
-    # Return sorted list of processes by memory util in desc order
-    return sorted(
-        proc_list,
-        key=lambda x: x['memory_percent'] or 0,
+        # First time we see this name, start its entry at zero
+        entry = totals.setdefault(name, {
+            "name": name,
+            "memory_percent": 0.0,
+            "instance_count": 0
+        })
+        entry["memory_percent"] += memory   # increment by memory in found instance
+        entry["instance_count"] += 1        # increment by # of instances found
+
+    # Sort by combined memory use, biggest first
+    ranked = sorted(
+        totals.values(),
+        key=lambda p: p["memory_percent"],
         reverse=True
     )
+
+    for entry in ranked:
+        entry["memory_percent"] = round(entry["memory_percent"], 2)
+
+    return ranked
 
 
 def get_reading() -> dict:
@@ -196,7 +228,7 @@ def get_reading() -> dict:
         - Memory utilization
         - Available memory
         - Used memory
-        - Top five memory-consuming processes
+        - Top programs by combined memory consumption
 
     Returns:
         dict: A structured system performance snapshot.
@@ -212,7 +244,11 @@ def get_reading() -> dict:
                 "available": float,
                 "used": float
             },
-            "processes": list
+            "processes": [
+                {"name": str, "memory_percent": float,
+                 "instance_count": int},
+                ...
+            ]
         }
     """
 
@@ -239,7 +275,7 @@ def get_reading() -> dict:
             "available": round(mem.available / 1024**3, 2),
             "used": round(mem.used / 1024**3, 2)
         },
-        "processes": proc_list[:5]
+        "processes": proc_list[:TOP_PROCESS_COUNT]
     }
 
     return reading
@@ -274,25 +310,26 @@ def print_section(title, data, units) -> None:
 
 def print_processes(processes) -> None:
     """
-    Displays the top five processes by memory utilization.
+    Displays the top programs by combined memory utilization.
 
-    Prints each process's name, PID, and memory consumption.
+    Prints each program's name, number of running processes, and
+    combined memory consumption.
 
     Args:
-        processes (list): List of process dictionaries sorted by
-                          descending memory utilization.
+        processes (list): List of grouped process dictionaries sorted
+                          by descending memory utilization.
 
     Returns:
         None
     """
-    print("\nTOP 5 PROCESSES")
+    print(f"\nTOP {len(processes)} PROGRAMS BY MEMORY")
     print("-" * 50)
 
     for proc in processes:
         print(
             f"{proc['name']:<25} "
-            f"PID: {proc['pid']:<8} "
-            f"Memory: {(proc['memory_percent'] or 0.0):.2f}%"
+            f"Instances: {proc['instance_count']:<5} "
+            f"Memory: {proc['memory_percent']:.2f}%"
         )
 
 
@@ -304,24 +341,19 @@ if __name__ == "__main__":
     hardware_info = get_hardware_info()
     reading = get_reading()
 
-    print_section("CPU PERFORMANCE", reading["cpu"], {
-        "utilization": "%",
-        "frequency": " MHz"
+    print_section("MACHINE INFO", hardware_info, {
+        "base_frequency_mhz": " MHz",
+        "mem_total_gb": " GB"
     })
 
-    print_section("CPU INFO", hardware_info["cpu"], {
-        "utilization": "%",
-        "frequency": " MHz"
+    print_section("CPU PERFORMANCE", reading["cpu"], {
+        "utilization": "%"
     })
 
     print_section("MEMORY PERFORMANCE", reading["memory"], {
         "utilization": "%",
         "available": " GB",
         "used": " GB"
-    })
-
-    print_section("MEMORY INFO", hardware_info["memory"], {
-        "total": " GB"
     })
 
     print_processes(reading["processes"])

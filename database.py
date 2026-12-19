@@ -18,6 +18,7 @@ def init_db() -> None:
                 machine(
                         machine_id INTEGER PRIMARY KEY NOT NULL, 
                         machine_guid TEXT NOT NULL UNIQUE,
+                        hostname TEXT,
                         cpu_name TEXT, 
                         physical_cores INTEGER, 
                         logical_cores INTEGER, 
@@ -48,7 +49,7 @@ def init_db() -> None:
                 reading_processes(
                     reading_id INTEGER NOT NULL,
                     proc_rank INTEGER NOT NULL,
-                    pid INTEGER,
+                    instance_count INTEGER,
                     name TEXT,
                     memory_percent FLOAT,
 
