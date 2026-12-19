@@ -24,8 +24,10 @@ Author:
 """
 
 import psutil
+import winreg
+import hashlib
 import cpuinfo
-import subprocess
+import subprocess   
 import datetime
 
 
@@ -42,6 +44,13 @@ memory_dict = {
     34: "DDR5",
     35: "LPDDR5"
 }
+
+def get_machine_guid() -> str:
+    key_path = r"SOFTWARE\Microsoft\Cryptography"
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+        machine_guid, _ = winreg.QueryValueEx(key, "MachineGuid")
+    digest = hashlib.sha256(machine_guid.encode()).hexdigest()
+    return digest
 
 # Asks shell for memory type
 def get_mem_type() -> str:
@@ -102,6 +111,9 @@ def get_hardware_info() -> dict:
         }
     """
 
+    # MACHINE
+    machine_guid = get_machine_guid()
+
     # CPU
     cpu_name = (cpuinfo.get_cpu_info()['brand_raw'])
     base_frequency_mhz = psutil.cpu_freq(percpu=False)
@@ -110,6 +122,7 @@ def get_hardware_info() -> dict:
     mem_type = get_mem_type()
 
     hardware_info = {
+        "machine_guid": machine_guid,
         "cpu": {
             "name": cpu_name,
             "physical_cores": psutil.cpu_count(logical=False),
