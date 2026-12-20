@@ -1,7 +1,6 @@
 import sqlite3
 from pathlib import Path
 from contextlib import closing
-import collector
 
 DB_FOLDER = Path(__file__).parent / "data"
 DB_PATH = DB_FOLDER / "hindsight.db"
@@ -11,6 +10,7 @@ def openDB() -> sqlite3.Connection:
     DB_FOLDER.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_PATH)
     connection.execute("PRAGMA foreign_keys = ON;")
+
     return connection
 
 def init_db() -> None:
@@ -120,14 +120,60 @@ def get_or_create_machine(connection, hardware_info) -> int:
         # return machine_id
         return cursor.lastrowid
 
-        
-if __name__ == "__main__":
-    init_db()
+def save_reading(connection, machine_id, reading):
+    cursor = connection.cursor()
 
-    with closing(openDB()) as connection:
-        machine_id = get_or_create_machine(
-            connection,
-            collector.get_hardware_info()
+    # INSERT INTO readings
+    cursor.execute(
+        """
+        INSERT INTO readings(
+            machine_id,
+            recorded_at,
+            cpu_utilization,
+            mem_utilization,
+            mem_available_gb,
+            mem_used_gb
         )
+        VALUES (
+            :machine_id,
+            :recorded_at,
+            :cpu_utilization,
+            :mem_utilization,
+            :mem_available_gb,
+            :mem_used_gb
+        )
+        """,
+        {
+            "machine_id": machine_id,
+            "recorded_at": reading["time"],
+            "cpu_utilization": reading["cpu"]["utilization"],
+            "mem_utilization": reading["memory"]["utilization"],
+            "mem_available_gb": reading["memory"]["available"],
+            "mem_used_gb": reading["memory"]["used"],
+        }
+    )
 
-        print(f"Machine ID: {machine_id}")
+    # get reading_id
+    reading_id = cursor.lastrowid
+
+    rank = 1
+    for proc in reading["processes"]:
+        cursor.execute(
+            """
+            INSERT INTO reading_processes
+                (reading_id, proc_rank, instance_count, name, memory_percent)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (reading_id, rank, proc["instance_count"], proc["name"], proc["memory_percent"])
+        )
+        rank += 1
+
+    # commit
+    connection.commit()
+
+# Idea for later: could cleanup data more than a month old by taking the daily best and worst and then average
+# SELECT date(recorded_at) AS day,
+#        MIN(cpu_utilization), MAX(cpu_utilization), AVG(cpu_utilization)
+# FROM readings
+# WHERE recorded_at < ?
+# GROUP BY date(recorded_at)

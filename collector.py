@@ -245,7 +245,8 @@ def get_reading() -> dict:
                 "used": float
             },
             "processes": [
-                {"name": str, "memory_percent": float,
+                {"name": str, 
+                 "memory_percent": float,
                  "instance_count": int},
                 ...
             ]
