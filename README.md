@@ -12,6 +12,7 @@ The idea is that Hindsight preserves historical snapshots so you can investigate
 - Machine identification using a unique machine GUID
 - Historical reading database structure
 - Process information database structure
+
 **Planned**
 - Desktop GUI using CustomTkinter
 - Browse previous system readings
