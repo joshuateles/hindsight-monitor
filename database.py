@@ -171,9 +171,66 @@ def save_reading(connection, machine_id, reading):
     # commit
     connection.commit()
 
+def fetch_nearest_reading(connection, when) -> tuple:
+    cursor = connection.cursor()
+
+    cursor.execute(
+        """
+        SELECT reading_id, 
+                machine_id, 
+                recorded_at, 
+                cpu_utilization,
+                mem_utilization, 
+                mem_available_gb, 
+                mem_used_gb
+        FROM readings
+        WHERE ABS( strftime('%s', recorded_at) - strftime('%s', :target) ) < 180
+        ORDER BY ABS( strftime('%s', recorded_at) - strftime('%s', :target) )
+        LIMIT 1;
+        """, 
+        {"target": when}
+    )   
+
+    return cursor.fetchone()
+
+
+def fetch_processes(connection, row):
+    cursor = connection.cursor()
+
+    reading_id = row[0]
+
+    cursor.execute(
+        """
+        SELECT proc_rank, instance_count, name, memory_percent
+        FROM reading_processes
+        WHERE reading_id = :reading_id
+        ORDER BY proc_rank;
+        """,
+        {"reading_id": reading_id}
+    )
+
+    return cursor.fetchall()
+
+def fetch_reading(connection, when):
+    row = fetch_nearest_reading(connection, when)
+
+    if row is None:
+        return None
+    else:
+        processes = fetch_processes(connection, row)
+
+        return {"reading": row, "processes": processes}
+
 # Idea for later: could cleanup data more than a month old by taking the daily best and worst and then average
 # SELECT date(recorded_at) AS day,
 #        MIN(cpu_utilization), MAX(cpu_utilization), AVG(cpu_utilization)
 # FROM readings
 # WHERE recorded_at < ?
 # GROUP BY date(recorded_at)
+
+if __name__ == "__main__":
+
+    # TEST CODE 
+    with closing(openDB()) as connection:
+        print(fetch_reading(connection, "2026-12-22 02:22:46"))
+        print(fetch_reading(connection, "3000-01-01 00:00:00"))
