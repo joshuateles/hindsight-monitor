@@ -11,9 +11,9 @@ Task Manager only shows current performance, hindsight will show historical perf
 - Groups processes by name, so Chrome's 16 processes show as one entry
 - Saves everything to a local SQLite database
 - Identifies your machine with an anonymous hashed ID
+- Rewind to a moment
 
 ### Planned
-- Rewind to a moment
 - Compare two readings
 - Automatic cleanup of old data
 - Desktop GUI
