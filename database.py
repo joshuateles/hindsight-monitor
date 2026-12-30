@@ -235,32 +235,22 @@ def fetch_time_range(connection) -> list:
 
 def compare_readings(connection, when_a, when_b) -> dict:
     """
-    Compares two readings within Database.
+    Compare the readings nearest two times.
 
-    Fetches readings by time (when_a, when_b)
+    Returns a dict with "reading1", "reading2" and "changes".
 
-    Calculate average CPU and Memory use.
+    "changes" holds the CPU and memory differences, programs that
+    entered or dropped out of the top five, and memory and instance
+    changes for programs in both. It is None if either time has
+    no reading.
 
-    Displays the time of each reading being compared.
-    Displays change in CPU and memory use.
-    Displays programs that entered the top five.
-    Displays programs that dropped out of the top five.
-    Displays change in memory percent and instance count for programs in both.
-    Displays a written summary of the above + averages.
-
-    Variables:
-        reading1 (dict)
-        reading2 (dict)
-
-    Returns:
-        a dictionary containing data from each reading.
-        dict = {"reading1": reading1, "reading2": reading2}
     """
 
     # FETCH READINGS
     reading_a = fetch_reading(connection, when_a)
     reading_b = fetch_reading(connection, when_b)
 
+    # IF either time has NO reading.
     if reading_a is None or reading_b is None:
         return {"reading1": reading_a, "reading2": reading_b, "changes": None}
 
@@ -291,8 +281,6 @@ def compare_readings(connection, when_a, when_b) -> dict:
 
     # find changes in mum_util PER process in both sets
     procs_memory_changes = {}
-    for name in in_both:
-        procs_memory_changes[name] = round(procs_in_b[name] - procs_in_a[name], 2)
 
     # find changes in instance count per process in both sets
     instance_changes = {}
@@ -313,8 +301,45 @@ def compare_readings(connection, when_a, when_b) -> dict:
                         }
             }
 
+def summarize(result) -> str:
+    if result["changes"] is None:
+        return "No reading found for one or both times."
+
+    output = ""
+    memory = result["changes"]["memory"]
+    cpu = result["changes"]["cpu"]
+    entered = result["changes"]["entered"]
 
 
+    # 1. memory sentence
+    if memory > 0:
+        output += f"Reading 2 used {memory}% more memory than Reading 1."
+    elif memory == 0:
+        output += "Memory use did not change."
+    else:
+        output += f"Reading 2 used {abs(memory)}% less memory than Reading 1."
+    output += " "
+        
+    # 2. CPU sentence
+    if cpu > 0:
+        # READING B CPU UTIL INCREASED
+        output += f"Reading 2 used {cpu}% more CPU than Reading 1."
+    elif cpu == 0:
+        # CPU UTIL STAYED THE SAME
+        output += "CPU use did not change."
+    else:
+        # READING B CPU UTIL DECREASED
+        output += f"Reading 2 used {abs(cpu)}% less CPU than Reading 1."
+    output += " "
+
+    # 3. entered program(s), or else reading B's top program
+    if entered:
+        output += ", ".join(entered) + " entered the top five."
+    else:
+        top = result["reading2"]["processes"][0][2]
+        output += f"No new programs entered the top five; {top} used the most memory ({result["reading2"]["processes"][0][3]}%)."
+
+    return output
 
 # Idea for later: could cleanup data more than a month old by taking the daily best and worst and then average
 # SELECT date(recorded_at) AS day,
@@ -332,5 +357,6 @@ if __name__ == "__main__":
         first, last = fetch_time_range(connection)
         print(compare_readings(connection, first, last))
         print("changes")
-        print(compare_readings(connection, first, last)["changes"])
+        result = (compare_readings(connection, first, last))
+        print(summarize(result))
         
