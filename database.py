@@ -10,6 +10,7 @@ def openDB() -> sqlite3.Connection:
     DB_FOLDER.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_PATH)
     connection.execute("PRAGMA foreign_keys = ON;")
+    connection.row_factory = sqlite3.Row
 
     return connection
 
@@ -85,7 +86,7 @@ def get_or_create_machine(connection, hardware_info) -> int:
     if row:
         # There exists a machine that matches hardware_info["machine_guid"]
         # retrieve its machine_id.
-        return row[0]
+        return row["machine_id"]
     else:
         # There does not exist a machine that matches our guid
         # insert new machine
@@ -171,7 +172,7 @@ def save_reading(connection, machine_id, reading):
     # commit
     connection.commit()
 
-def fetch_nearest_reading(connection, when) -> tuple:
+def fetch_nearest_reading(connection, when) -> sqlite3.Row:
     cursor = connection.cursor()
 
     cursor.execute(
@@ -197,8 +198,6 @@ def fetch_nearest_reading(connection, when) -> tuple:
 def fetch_processes(connection, row):
     cursor = connection.cursor()
 
-    reading_id = row[0]
-
     cursor.execute(
         """
         SELECT proc_rank, instance_count, name, memory_percent
@@ -206,7 +205,7 @@ def fetch_processes(connection, row):
         WHERE reading_id = :reading_id
         ORDER BY proc_rank;
         """,
-        {"reading_id": reading_id}
+        {"reading_id": row["reading_id"]}
     )
 
     return cursor.fetchall()
@@ -255,29 +254,22 @@ def compare_readings(connection, when_a, when_b) -> dict:
         return {"reading1": reading_a, "reading2": reading_b, "changes": None}
 
     # FIND CHANGES IN CPU AND MEMORY
-    cpu_a, cpu_b = reading_a["reading"][3], reading_b["reading"][3]
-    mem_a, mem_b = reading_a["reading"][4], reading_b["reading"][4]
-    change_in_cpu = round(cpu_b - cpu_a, 2)
-    change_in_mem = round(mem_b - mem_a, 2)
-
-    # FIND PROCESSES (proc[2] is the name of the process, proc[3] is mem_util)
-
-    # GET ONLY THE NAMES
-    proc_names_a = {proc[2] for proc in reading_a["processes"]}   # set
-    proc_names_b = {proc[2] for proc in reading_b["processes"]}   # set
+    row_a, row_b = reading_a["reading"], reading_b["reading"]
+    change_in_cpu = round(row_b["cpu_utilization"] - row_a["cpu_utilization"], 2)
+    change_in_mem = round(row_b["mem_utilization"] - row_a["mem_utilization"], 2)
 
     # GET THE PROCESS BY "NAME": MEM_UTIL
-    procs_in_a = {proc[2]: proc[3] for proc in reading_a["processes"]} # READING A
-    procs_in_b = {proc[2]: proc[3] for proc in reading_b["processes"]} # READING B
+    procs_in_a = {proc["name"]: proc["memory_percent"] for proc in reading_a["processes"]} # READING A
+    procs_in_b = {proc["name"]: proc["memory_percent"] for proc in reading_b["processes"]} # READING B
 
     # COUNT THE NUM OF INSTANCES
-    counts_a = {proc[2]: proc[1] for proc in reading_a["processes"]}
-    counts_b = {proc[2]: proc[1] for proc in reading_b["processes"]}
+    counts_a = {proc["name"]: proc["instance_count"] for proc in reading_a["processes"]}
+    counts_b = {proc["name"]: proc["instance_count"] for proc in reading_b["processes"]}
 
     # USE SET OPERATIONS TO OBTAIN dropped, entered, AND in_both
-    dropped = proc_names_a - proc_names_b
-    entered = proc_names_b - proc_names_a
-    in_both = proc_names_a & proc_names_b
+    dropped = procs_in_a.keys() - procs_in_b.keys()
+    entered = procs_in_b.keys() - procs_in_a.keys()
+    in_both = procs_in_a.keys() & procs_in_b.keys()
 
     # find changes in mum_util PER process in both sets
     procs_memory_changes = {}
@@ -309,37 +301,77 @@ def summarize(result) -> str:
     memory = result["changes"]["memory"]
     cpu = result["changes"]["cpu"]
     entered = result["changes"]["entered"]
+    processes = result["reading2"]["processes"]
 
 
     # 1. memory sentence
     if memory > 0:
-        output += f"Reading 2 used {memory}% more memory than Reading 1."
+        output += f"Reading 2 memory use was {memory} percentage points higher than Reading 1."
     elif memory == 0:
         output += "Memory use did not change."
     else:
-        output += f"Reading 2 used {abs(memory)}% less memory than Reading 1."
+        output += f"Reading 2 memory use was {abs(memory)} percentage points lower than Reading 1."
     output += " "
         
     # 2. CPU sentence
     if cpu > 0:
         # READING B CPU UTIL INCREASED
-        output += f"Reading 2 used {cpu}% more CPU than Reading 1."
+        output += f"Reading 2 CPU use was {cpu} percentage points higher than Reading 1."
     elif cpu == 0:
         # CPU UTIL STAYED THE SAME
         output += "CPU use did not change."
     else:
         # READING B CPU UTIL DECREASED
-        output += f"Reading 2 used {abs(cpu)}% less CPU than Reading 1."
-    output += " "
+        output += f"Reading 2 CPU use was {abs(cpu)} percentage points lower than Reading 1."
 
     # 3. entered program(s), or else reading B's top program
     if entered:
-        output += ", ".join(entered) + " entered the top five."
-    else:
-        top = result["reading2"]["processes"][0][2]
-        output += f"No new programs entered the top five; {top} used the most memory ({result["reading2"]["processes"][0][3]}%)."
+        output += " " + ", ".join(sorted(entered)) + " entered the top five."
+    elif processes:
+        top = processes[0]
+        output += f" No new programs entered the top five; {top['name']} used the most memory ({top['memory_percent']}%)."
 
     return output
+
+def print_reading(reading):
+    """Print one reading and its top programs."""
+    row = reading["reading"]
+
+    print(f"Reading from {row['recorded_at']}:")
+    print(f"CPU utilization: {row['cpu_utilization']}%")
+    print(f"Memory utilization: {row['mem_utilization']}%")
+    print("Top Five Programs:")
+    for proc in reading["processes"]:
+        print(f" * {proc['name']}: {proc['memory_percent']}%")
+
+def compare(connection, when_a, when_b):
+    stats = compare_readings(connection, when_a, when_b)
+    summary = summarize(stats)
+
+    # A missing reading means there is nothing to show side by side
+    if stats["changes"] is None:
+        print(summary)
+        return
+
+    print_reading(stats["reading1"])
+    print()
+    print_reading(stats["reading2"])
+
+    print("-----------------------------------------------------------------")
+    print(f"Summary: {summary}")
+
+
+def cleanup_helper():
+    pass
+
+def cleanup():
+    """Automatically clean up old data"""
+    pass
+
+
+def get_avg():
+    """Get the historical average of all data."""
+    pass
 
 # Idea for later: could cleanup data more than a month old by taking the daily best and worst and then average
 # SELECT date(recorded_at) AS day,
@@ -351,12 +383,7 @@ def summarize(result) -> str:
 if __name__ == "__main__":
 
     # TEST CODE 
+    init_db()
     with closing(openDB()) as connection:
-        print(fetch_reading(connection, "2026-12-22 02:22:46")) # should be valid
-        print(fetch_reading(connection, "3000-01-01 00:00:00")) # should return None
         first, last = fetch_time_range(connection)
-        print(compare_readings(connection, first, last))
-        print("changes")
-        result = (compare_readings(connection, first, last))
-        print(summarize(result))
-        
+        compare(connection, first, last)
