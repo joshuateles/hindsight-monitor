@@ -211,7 +211,7 @@ def fetch_processes(connection, row):
 
     return cursor.fetchall()
 
-def fetch_reading(connection, when):
+def fetch_reading(connection, when) -> dict:
     row = fetch_nearest_reading(connection, when)
 
     if row is None:
@@ -220,6 +220,90 @@ def fetch_reading(connection, when):
         processes = fetch_processes(connection, row)
 
         return {"reading": row, "processes": processes}
+
+def fetch_time_range(connection) -> list:
+    # FOR TESTING, GRAB MIX AND MAX
+
+    cursor = connection.cursor()
+
+    cursor.execute(
+        """SELECT MIN(recorded_at), MAX(recorded_at) FROM readings;"""
+    )
+
+    return cursor.fetchone()
+
+
+def compare_readings(connection, when_a, when_b) -> dict:
+    """
+    Compares two readings within Database.
+
+    Fetches readings by time (when_a, when_b)
+
+    Calculate average CPU and Memory use.
+
+    Displays the time of each reading being compared.
+    Displays change in CPU and memory use.
+    Displays programs that entered the top five.
+    Displays programs that dropped out of the top five.
+    Displays change in memory percent and instance count for programs in both.
+    Displays a written summary of the above + averages.
+
+    Variables:
+        reading1 (dict)
+        reading2 (dict)
+
+    Returns:
+        a dictionary containing data from each reading.
+        dict = {"reading1": reading1, "reading2": reading2}
+    """
+
+    # FETCH READINGS
+    reading_a = fetch_reading(connection, when_a)
+    reading_b = fetch_reading(connection, when_b)
+
+    if reading_a is None or reading_b is None:
+        return {"reading1": reading_a, "reading2": reading_b, "changes": None}
+
+    # FIND CHANGES IN CPU AND MEMORY
+    cpu_a, cpu_b = reading_a["reading"][3], reading_b["reading"][3]
+    mem_a, mem_b = reading_a["reading"][4], reading_b["reading"][4]
+    change_in_cpu = round(cpu_b - cpu_a, 2)
+    change_in_mem = round(mem_b - mem_a, 2)
+
+    # FIND PROCESSES (proc[2] is the name of the process, proc[3] is mem_util)
+
+    # GET ONLY THE NAMES
+    proc_names_a = {proc[2] for proc in reading_a["processes"]}   # set
+    proc_names_b = {proc[2] for proc in reading_b["processes"]}   # set
+
+    # GET THE PROCESS BY "NAME": MEM_UTIL
+    procs_in_a = {proc[2]: proc[3] for proc in reading_a["processes"]} # READING A
+    procs_in_b = {proc[2]: proc[3] for proc in reading_b["processes"]} # READING B
+
+    # USE SET OPERATIONS TO OBTAIN dropped, entered, AND in_both
+    dropped = proc_names_a - proc_names_b
+    entered = proc_names_b - proc_names_a
+    in_both = proc_names_a & proc_names_b
+
+    # find changes in mum_util PER process in both sets
+    procs_memory_changes = {}
+    for name in in_both:
+        procs_memory_changes[name] = round(procs_in_b[name] - procs_in_a[name], 2)
+
+    return {
+            "reading1": reading_a, 
+            "reading2": reading_b, 
+            "changes":  {
+                            "cpu": change_in_cpu,
+                            "memory": change_in_mem,
+                            "entered": entered,
+                            "dropped": dropped,
+                            "in_both": procs_memory_changes
+                        }
+            }
+
+
+
 
 # Idea for later: could cleanup data more than a month old by taking the daily best and worst and then average
 # SELECT date(recorded_at) AS day,
@@ -232,5 +316,10 @@ if __name__ == "__main__":
 
     # TEST CODE 
     with closing(openDB()) as connection:
-        print(fetch_reading(connection, "2026-12-22 02:22:46"))
-        print(fetch_reading(connection, "3000-01-01 00:00:00"))
+        print(fetch_reading(connection, "2026-12-22 02:22:46")) # should be valid
+        print(fetch_reading(connection, "3000-01-01 00:00:00")) # should return None
+        first, last = fetch_time_range(connection)
+        print(compare_readings(connection, first, last))
+        print("changes")
+        print(compare_readings(connection, first, last)["changes"])
+        
