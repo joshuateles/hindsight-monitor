@@ -280,6 +280,10 @@ def compare_readings(connection, when_a, when_b) -> dict:
     procs_in_a = {proc[2]: proc[3] for proc in reading_a["processes"]} # READING A
     procs_in_b = {proc[2]: proc[3] for proc in reading_b["processes"]} # READING B
 
+    # COUNT THE NUM OF INSTANCES
+    counts_a = {proc[2]: proc[1] for proc in reading_a["processes"]}
+    counts_b = {proc[2]: proc[1] for proc in reading_b["processes"]}
+
     # USE SET OPERATIONS TO OBTAIN dropped, entered, AND in_both
     dropped = proc_names_a - proc_names_b
     entered = proc_names_b - proc_names_a
@@ -290,6 +294,12 @@ def compare_readings(connection, when_a, when_b) -> dict:
     for name in in_both:
         procs_memory_changes[name] = round(procs_in_b[name] - procs_in_a[name], 2)
 
+    # find changes in instance count per process in both sets
+    instance_changes = {}
+    for name in in_both:
+        procs_memory_changes[name] = round(procs_in_b[name] - procs_in_a[name], 2)
+        instance_changes[name] = counts_b[name] - counts_a[name]
+
     return {
             "reading1": reading_a, 
             "reading2": reading_b, 
@@ -298,7 +308,8 @@ def compare_readings(connection, when_a, when_b) -> dict:
                             "memory": change_in_mem,
                             "entered": entered,
                             "dropped": dropped,
-                            "in_both": procs_memory_changes
+                            "in_both": procs_memory_changes,
+                            "instances": instance_changes
                         }
             }
 
