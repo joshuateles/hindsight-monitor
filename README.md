@@ -12,9 +12,9 @@ Task Manager only shows current performance, hindsight will show historical perf
 - Saves everything to a local SQLite database
 - Identifies your machine with an anonymous hashed ID
 - Rewind to a moment
+- Compare two readings
 
 ### Planned
-- Compare two readings
 - Automatic cleanup of old data
 - Desktop GUI
 - Browse previous system readings
