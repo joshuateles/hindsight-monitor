@@ -8,7 +8,7 @@ Task Manager only shows current performance, hindsight will show historical perf
 ## Features
 ### Current
 - Records CPU, memory and top programs once a minute
-- Groups processes by name, so Chrome's 16 processes show as one entry
+- Groups processes by name, so many little instances of one processes properly show as one entry
 - Saves everything to a local SQLite database
 - Identifies your machine with an anonymous hashed ID
 - Rewind to a moment
